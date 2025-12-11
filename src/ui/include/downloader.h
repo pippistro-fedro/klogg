@@ -22,19 +22,28 @@
 
 #include <QFile>
 #include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QObject>
+#include <QString>
+#include <QUrl>
 
 class Downloader : public QObject {
     Q_OBJECT
   public:
     explicit Downloader( QObject* parent = nullptr );
 
-    void download( const QUrl& url, QFile* outputFile );
+    void download( const QUrl& url, QFile* outputFile, const QString& username = QString(),
+                   const QString& password = QString(), bool liveStreaming = false );
+
+    void stop();
 
     QString lastError() const;
+    bool isStreaming() const;
 
   Q_SIGNALS:
     void downloadProgress( qint64 bytesReceived, qint64 bytesTotal );
     void finished( bool );
+    void dataAppended( qint64 bytesAppended );
 
   private Q_SLOTS:
     void downloadFinished();
@@ -45,6 +54,7 @@ class Downloader : public QObject {
     QNetworkReply* currentDownload_ = nullptr;
 
     QString lastError_;
+    bool isLiveStreaming_ = false;
 
     QFile* output_;
 };

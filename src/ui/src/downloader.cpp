@@ -35,11 +35,27 @@ QString Downloader::lastError() const
     return lastError_;
 }
 
-void Downloader::download( const QUrl& url, QFile* outputFile )
+bool Downloader::isStreaming() const
+{
+    return isLiveStreaming_;
+}
+
+void Downloader::download( const QUrl& url, QFile* outputFile, const QString& username,
+                           const QString& password, bool liveStreaming )
 {
     output_ = outputFile;
+    isLiveStreaming_ = liveStreaming;
 
     QNetworkRequest request( url );
+
+    // Add Basic Authentication if credentials provided
+    if ( !username.isEmpty() ) {
+        QString concatenated = username + ":" + password;
+        QByteArray data = concatenated.toUtf8().toBase64();
+        QString headerData = "Basic " + data;
+        request.setRawHeader( "Authorization", headerData.toUtf8() );
+        LOG_INFO << "Using Basic Authentication for user: " << username;
+    }
 
     if ( !Configuration::get().verifySslPeers() ) {
         auto sslConfiguration = QSslConfiguration::defaultConfiguration();
@@ -52,11 +68,48 @@ void Downloader::download( const QUrl& url, QFile* outputFile )
     connect( currentDownload_, &QNetworkReply::downloadProgress, this,
              &Downloader::downloadProgress );
 
-    connect( currentDownload_, &QNetworkReply::finished, this, &Downloader::downloadFinished );
+    // Only connect finished signal for non-streaming downloads
+    if ( !isLiveStreaming_ ) {
+        connect( currentDownload_, &QNetworkReply::finished, this, &Downloader::downloadFinished );
+    }
+    else {
+        // For streaming, we still want to know if connection closes unexpectedly
+        connect( currentDownload_, &QNetworkReply::finished, this, [this]() {
+            if ( currentDownload_->error() ) {
+                LOG_ERROR << "Streaming connection closed with error: "
+                          << currentDownload_->errorString();
+                lastError_ = currentDownload_->errorString();
+                Q_EMIT finished( false );
+            }
+            else {
+                LOG_INFO << "Streaming connection closed normally";
+                Q_EMIT finished( true );
+            }
+            output_->flush();
+            currentDownload_->deleteLater();
+            currentDownload_ = nullptr;
+        } );
+    }
 
     connect( currentDownload_, &QNetworkReply::readyRead, this, &Downloader::downloadReadyRead );
 
-    LOG_INFO << "Downloading " << url.toEncoded();
+    if ( liveStreaming ) {
+        LOG_INFO << "Starting live streaming from " << url.toEncoded();
+    }
+    else {
+        LOG_INFO << "Downloading " << url.toEncoded();
+    }
+}
+
+void Downloader::stop()
+{
+    if ( currentDownload_ ) {
+        LOG_INFO << "Stopping download/streaming";
+        currentDownload_->abort();
+        currentDownload_->deleteLater();
+        currentDownload_ = nullptr;
+        output_->flush();
+    }
 }
 
 void Downloader::downloadFinished()
@@ -80,5 +133,11 @@ void Downloader::downloadFinished()
 
 void Downloader::downloadReadyRead()
 {
-    output_->write( currentDownload_->readAll() );
+    auto data = currentDownload_->readAll();
+    auto bytesWritten = output_->write( data );
+    output_->flush();
+
+    if ( isLiveStreaming_ && bytesWritten > 0 ) {
+        Q_EMIT dataAppended( bytesWritten );
+    }
 }

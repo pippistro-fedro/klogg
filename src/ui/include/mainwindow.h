@@ -200,7 +200,8 @@ class MainWindow : public QMainWindow {
     void writeSettings();
     bool loadFile( const QString& fileName, bool followFile = false );
     bool extractAndLoadFile( const QString& fileName );
-    void openRemoteFile( const QUrl& url );
+    void openRemoteFile( const QUrl& url, const QString& username = QString(),
+                         const QString& password = QString(), bool isStreaming = false );
     void updateTitleBar( const QString& fileName );
     void addRecentFile( const QString& fileName );
     void updateRecentFileActions();
@@ -319,6 +320,14 @@ class MainWindow : public QMainWindow {
     bool isCloseFromTray_ = false;
 
     std::once_flag screenChangesConnect_;
+
+    // Active streaming downloads
+    struct StreamingDownload {
+        QString fileName;
+        Downloader* downloader;
+        QAction* stopAction;
+    };
+    QHash<QString, StreamingDownload> activeStreams_;
 };
 
 #endif

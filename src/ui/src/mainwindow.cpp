@@ -71,6 +71,7 @@
 #include <QScreen>
 #include <QShortcut>
 #include <QSortFilterProxyModel>
+#include <QStatusBar>
 #include <QStringListModel>
 #include <QTemporaryFile>
 #include <QTextBrowser>
@@ -96,6 +97,7 @@
 #include "logger.h"
 #include "mainwindowtext.h"
 #include "openfilehelper.h"
+#include "openurldialog.h"
 #include "optionsdialog.h"
 #include "predefinedfiltersdialog.h"
 #include "progress.h"
@@ -955,36 +957,88 @@ void MainWindow::open()
     }
 }
 
-void MainWindow::openRemoteFile( const QUrl& url )
+void MainWindow::openRemoteFile( const QUrl& url, const QString& username,
+                                 const QString& password, bool isStreaming )
 {
-    Downloader downloader;
-
-    QProgressDialog progressDialog;
-    progressDialog.setLabelText( tr( "Downloading %1" ).arg( url.toString() ) );
-
-    connect( &downloader, &Downloader::downloadProgress,
-             [ &progressDialog ]( qint64 bytesReceived, qint64 bytesTotal ) {
-                 const auto progress = calculateProgress( bytesReceived, bytesTotal );
-                 progressDialog.setRange( 0, 100 );
-                 progressDialog.setValue( progress );
-             } );
-
-    connect( &downloader, &Downloader::finished,
-             [ &progressDialog ]( bool isOk ) { progressDialog.done( isOk ? 0 : 1 ); } );
-
     auto tempFile = new QTemporaryFile( tempDir_.filePath( url.fileName() ), this );
-    if ( tempFile->open() ) {
-        downloader.download( url, tempFile );
+    if ( !tempFile->open() ) {
+        QMessageBox::critical( this, tr( "Klogg - File download" ),
+                               tr( "Failed to create temp file" ) );
+        delete tempFile;
+        return;
+    }
+
+    const QString fileName = tempFile->fileName();
+
+    if ( isStreaming ) {
+        // Live streaming mode - non-blocking
+        auto* downloader = new Downloader( this );
+
+        // Start download immediately
+        downloader->download( url, tempFile, username, password, true );
+
+        // Open file in viewer right away (it will update as data arrives)
+        loadFile( fileName );
+
+        // Handle new data arriving
+        connect( downloader, &Downloader::dataAppended, this, [this, fileName]() {
+            // File watching will detect the change automatically
+            // No need to do anything special here
+        } );
+
+        // Handle streaming connection closing
+        connect( downloader, &Downloader::finished, this,
+                 [ this, fileName, downloader, url ]( bool isOk ) {
+                     if ( !isOk ) {
+                         QMessageBox::warning(
+                             this, tr( "Klogg - Streaming connection" ),
+                             tr( "Streaming connection to %1 closed with error: %2" )
+                                 .arg( url.toString(), downloader->lastError() ) );
+                     }
+                     else {
+                         statusBar()->showMessage(
+                             tr( "Streaming connection to %1 closed" ).arg( url.toString() ),
+                             10000 );
+                     }
+
+                     // Remove from active streams
+                     activeStreams_.remove( fileName );
+                     downloader->deleteLater();
+                 } );
+
+        // Store active stream info
+        StreamingDownload streamInfo;
+        streamInfo.fileName = fileName;
+        streamInfo.downloader = downloader;
+        streamInfo.stopAction = nullptr; // Will be set when adding UI controls
+        activeStreams_[ fileName ] = streamInfo;
+
+        statusBar()->showMessage( tr( "Started streaming from %1" ).arg( url.toString() ), 5000 );
+    }
+    else {
+        // Regular download mode - blocking with progress dialog
+        Downloader downloader;
+
+        QProgressDialog progressDialog;
+        progressDialog.setLabelText( tr( "Downloading %1" ).arg( url.toString() ) );
+
+        connect( &downloader, &Downloader::downloadProgress,
+                 [ &progressDialog ]( qint64 bytesReceived, qint64 bytesTotal ) {
+                     const auto progress = calculateProgress( bytesReceived, bytesTotal );
+                     progressDialog.setRange( 0, 100 );
+                     progressDialog.setValue( progress );
+                 } );
+
+        connect( &downloader, &Downloader::finished,
+                 [ &progressDialog ]( bool isOk ) { progressDialog.done( isOk ? 0 : 1 ); } );
+
+        downloader.download( url, tempFile, username, password, false );
         if ( !progressDialog.exec() ) {
-            loadFile( tempFile->fileName() );
+            loadFile( fileName );
         }
         else {
             QMessageBox::critical( this, tr( "Klogg - File download" ), downloader.lastError() );
         }
-    }
-    else {
-        QMessageBox::critical( this, tr( "Klogg - File download" ),
-                               tr( "Failed to create temp file" ) );
     }
 }
 
@@ -1153,15 +1207,21 @@ void MainWindow::openClipboard()
 
 void MainWindow::openUrl()
 {
-    bool ok;
-    const auto urlInClipboard = QUrl::fromUserInput( QApplication::clipboard()->text() );
-    const auto selectedUrl = urlInClipboard.isValid() ? urlInClipboard.toString() : QString{};
+    OpenUrlDialog dialog( this );
 
-    QString url
-        = QInputDialog::getText( this, tr( "Open URL as log file" ), tr( "URL to download:" ),
-                                 QLineEdit::Normal, selectedUrl, &ok );
-    if ( ok && !url.isEmpty() ) {
-        openRemoteFile( url );
+    // Pre-fill URL from clipboard if valid
+    const auto urlInClipboard = QUrl::fromUserInput( QApplication::clipboard()->text() );
+    if ( urlInClipboard.isValid() ) {
+        dialog.setUrl( urlInClipboard.toString() );
+    }
+
+    if ( dialog.exec() == QDialog::Accepted ) {
+        const auto url = dialog.url();
+        const auto username = dialog.username();
+        const auto password = dialog.password();
+        const auto isStreaming = dialog.isLiveStreaming();
+
+        openRemoteFile( url, username, password, isStreaming );
     }
 }
 
@@ -1442,10 +1502,23 @@ void MainWindow::closeTab( int index, ActionInitiator initiator )
     assert( widget );
 
     widget->stopLoading();
+
+    // Stop any active streaming for this file
+    const QString fileName = session_.getFilename( widget );
+    if ( activeStreams_.contains( fileName ) ) {
+        auto streamInfo = activeStreams_[ fileName ];
+        if ( streamInfo.downloader ) {
+            streamInfo.downloader->stop();
+            streamInfo.downloader->deleteLater();
+        }
+        activeStreams_.remove( fileName );
+        statusBar()->showMessage( tr( "Stopped streaming from %1" ).arg( fileName ), 5000 );
+    }
+
     mainTabWidget_.removeCrawler( index );
 
     if ( initiator == ActionInitiator::User ) {
-        addRecentFile( session_.getFilename( widget ) );
+        addRecentFile( fileName );
     }
 
     session_.close( widget );
