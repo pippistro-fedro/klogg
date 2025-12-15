@@ -20,37 +20,79 @@
 #include <QSettings>
 
 #include "favoritefiles.h"
+#include "favoriteitem.h"
 #include "log.h"
 
 namespace {
-constexpr const int FavoriteFilesVersion = 1;
+constexpr const int FavoriteFilesVersion = 2; // Incremented for new format
+constexpr const int LegacyVersion = 1;
 }
 
+// Legacy API - wraps new API
 void FavoriteFiles::add( const QString& path )
 {
-    if ( std::any_of( files_.begin(), files_.end(), FullPathComparator( path ) ) ) {
-        return;
-    }
-
-    auto newFile = DisplayFilePath( path );
-
-    auto lowerBound = std::lower_bound( files_.begin(), files_.end(), newFile,
-                                        []( const DisplayFilePath& lhs, const DisplayFilePath& rhs ) {
-                                            return lhs.displayName() < rhs.displayName();
-                                        } );
-
-    files_.insert( lowerBound, newFile );
+    addItem( FavoriteItem( path ) );
 }
 
 void FavoriteFiles::remove( const QString& path )
 {
-    auto existingFile = std::find_if( files_.begin(), files_.end(), FullPathComparator( path ) );
-    files_.erase( existingFile );
+    FavoriteItem toRemove( path );
+    removeItem( toRemove );
 }
 
 std::vector<DisplayFilePath> FavoriteFiles::favorites() const
 {
-    return files_;
+    // Convert items to legacy format for backward compatibility
+    std::vector<DisplayFilePath> result;
+    for ( const auto& item : items_ ) {
+        if ( item.type() == FavoriteItem::Type::LocalFile ) {
+            result.emplace_back( item.filePath() );
+        }
+    }
+    return result;
+}
+
+// New API
+void FavoriteFiles::addItem( const FavoriteItem& item )
+{
+    // Check if already exists
+    auto existing = std::find( items_.begin(), items_.end(), item );
+    if ( existing != items_.end() ) {
+        return;
+    }
+
+    // Insert sorted
+    auto lowerBound
+        = std::lower_bound( items_.begin(), items_.end(), item,
+                            []( const FavoriteItem& lhs, const FavoriteItem& rhs ) { return lhs < rhs; } );
+
+    items_.insert( lowerBound, item );
+}
+
+void FavoriteFiles::removeItem( const FavoriteItem& item )
+{
+    auto it = std::find( items_.begin(), items_.end(), item );
+    if ( it != items_.end() ) {
+        items_.erase( it );
+    }
+}
+
+void FavoriteFiles::updateItem( int index, const FavoriteItem& item )
+{
+    if ( index >= 0 && index < static_cast<int>( items_.size() ) ) {
+        items_[ static_cast<size_t>( index ) ] = item;
+    }
+}
+
+void FavoriteFiles::migrateFromLegacy()
+{
+    LOG_INFO << "Migrating legacy favorites to new format";
+
+    for ( const auto& file : files_ ) {
+        items_.emplace_back( file.fullPath() );
+    }
+
+    files_.clear();
 }
 
 void FavoriteFiles::saveToStorage( QSettings& settings ) const
@@ -61,10 +103,11 @@ void FavoriteFiles::saveToStorage( QSettings& settings ) const
     settings.setValue( "version", FavoriteFilesVersion );
     settings.remove( "favorites" );
     settings.beginWriteArray( "favorites" );
-    for ( auto i = 0u; i < files_.size(); ++i ) {
-        settings.setArrayIndex( static_cast<int>( i ) );
-        settings.setValue( "name", files_.at( i ).fullPath() );
+
+    for ( auto i = 0u; i < items_.size(); ++i ) {
+        items_.at( i ).saveToSettings( settings, static_cast<int>( i ) );
     }
+
     settings.endArray();
     settings.endGroup();
 }
@@ -74,21 +117,39 @@ void FavoriteFiles::retrieveFromStorage( QSettings& settings )
     LOG_DEBUG << "FavoriteFiles::retrieveFromStorage";
 
     files_.clear();
+    items_.clear();
 
     if ( settings.contains( "FavoriteFiles/version" ) ) {
         settings.beginGroup( "FavoriteFiles" );
-        if ( settings.value( "version" ).toInt() == FavoriteFilesVersion ) {
+        int version = settings.value( "version" ).toInt();
+
+        if ( version == FavoriteFilesVersion ) {
+            // New format - load FavoriteItems
             int size = settings.beginReadArray( "favorites" );
             for ( int i = 0; i < size; ++i ) {
-                settings.setArrayIndex( static_cast<int>( i ) );
+                FavoriteItem item = FavoriteItem::loadFromSettings( settings, i );
+                items_.push_back( item );
+            }
+            settings.endArray();
+        }
+        else if ( version == LegacyVersion ) {
+            // Legacy format - load as files and migrate
+            LOG_INFO << "Loading legacy favorites format";
+            int size = settings.beginReadArray( "favorites" );
+            for ( int i = 0; i < size; ++i ) {
+                settings.setArrayIndex( i );
                 QString path = settings.value( "name" ).toString();
                 files_.emplace_back( path );
             }
             settings.endArray();
+
+            // Migrate to new format
+            migrateFromLegacy();
         }
         else {
-            LOG_ERROR << "Unknown version of favorite files, ignoring it...";
+            LOG_ERROR << "Unknown version of favorite files: " << version;
         }
+
         settings.endGroup();
     }
 }

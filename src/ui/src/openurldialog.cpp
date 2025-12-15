@@ -94,6 +94,29 @@ void OpenUrlDialog::setupUi()
 
     mainLayout->addWidget( streamingGroupBox );
 
+    // Favorites section
+    auto* favoritesGroupBox = new QGroupBox( tr( "Save to Favorites" ), this );
+    auto* favoritesLayout = new QVBoxLayout( favoritesGroupBox );
+
+    saveToFavoritesCheckBox_ = new QCheckBox( tr( "⭐ Add this connection to favorites" ), this );
+    connect( saveToFavoritesCheckBox_, &QCheckBox::stateChanged, this,
+             &OpenUrlDialog::onSaveToFavoritesChanged );
+
+    auto* nameLayout = new QHBoxLayout();
+    auto* nameLabel = new QLabel( tr( "Favorite Name:" ), this );
+    favoriteNameLineEdit_ = new QLineEdit( this );
+    favoriteNameLineEdit_->setPlaceholderText( tr( "My Log Stream" ) );
+    favoriteNameLineEdit_->setEnabled( false );
+    connect( favoriteNameLineEdit_, &QLineEdit::textChanged, this, &OpenUrlDialog::updateOkButton );
+
+    nameLayout->addWidget( nameLabel );
+    nameLayout->addWidget( favoriteNameLineEdit_ );
+
+    favoritesLayout->addWidget( saveToFavoritesCheckBox_ );
+    favoritesLayout->addLayout( nameLayout );
+
+    mainLayout->addWidget( favoritesGroupBox );
+
     // Spacer
     mainLayout->addStretch();
 
@@ -136,6 +159,19 @@ bool OpenUrlDialog::isLiveStreaming() const
     return streamingCheckBox_->isChecked();
 }
 
+bool OpenUrlDialog::saveToFavorites() const
+{
+    return saveToFavoritesCheckBox_->isChecked();
+}
+
+QString OpenUrlDialog::favoriteName() const
+{
+    if ( saveToFavoritesCheckBox_->isChecked() ) {
+        return favoriteNameLineEdit_->text().trimmed();
+    }
+    return QString();
+}
+
 void OpenUrlDialog::setUrl( const QString& url )
 {
     urlLineEdit_->setText( url );
@@ -161,6 +197,13 @@ void OpenUrlDialog::onStreamingCheckChanged( int state )
     streamingInfoLabel_->setVisible( checked );
 }
 
+void OpenUrlDialog::onSaveToFavoritesChanged( int state )
+{
+    bool checked = ( state == Qt::Checked );
+    favoriteNameLineEdit_->setEnabled( checked );
+    updateOkButton();
+}
+
 void OpenUrlDialog::updateOkButton()
 {
     bool valid = !urlLineEdit_->text().isEmpty();
@@ -168,6 +211,11 @@ void OpenUrlDialog::updateOkButton()
     // If auth is enabled, require username
     if ( authCheckBox_->isChecked() ) {
         valid = valid && !usernameLineEdit_->text().isEmpty();
+    }
+
+    // If save to favorites is enabled, require name
+    if ( saveToFavoritesCheckBox_->isChecked() ) {
+        valid = valid && !favoriteNameLineEdit_->text().trimmed().isEmpty();
     }
 
     okButton_->setEnabled( valid );

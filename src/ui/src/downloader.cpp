@@ -105,10 +105,17 @@ void Downloader::stop()
 {
     if ( currentDownload_ ) {
         LOG_INFO << "Stopping download/streaming";
+
+        // Disconnect all signals to prevent callbacks during/after abort
+        disconnect( currentDownload_, nullptr, this, nullptr );
+
         currentDownload_->abort();
         currentDownload_->deleteLater();
         currentDownload_ = nullptr;
-        output_->flush();
+
+        if ( output_ ) {
+            output_->flush();
+        }
     }
 }
 

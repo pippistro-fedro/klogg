@@ -90,6 +90,7 @@
 #include "downloader.h"
 #include "encodings.h"
 #include "favoritefiles.h"
+#include "favoriteitem.h"
 #include "highlightersdialog.h"
 #include "highlightersmenu.h"
 #include "issuereporter.h"
@@ -105,8 +106,10 @@
 #include "recentfiles.h"
 #include "sessioninfo.h"
 #include "shortcuts.h"
+#include "simpleencryption.h"
 #include "styles.h"
 #include "tabbedcrawlerwidget.h"
+#include "tabnamemapping.h"
 
 namespace {
 
@@ -199,6 +202,8 @@ MainWindow::MainWindow( WindowSession session )
              [ this ]( int index ) { this->closeTab( index, ActionInitiator::User ); } );
     connect( &mainTabWidget_, &TabbedCrawlerWidget::currentChanged, this,
              &MainWindow::currentTabChanged );
+    connect( &mainTabWidget_, &TabbedCrawlerWidget::addTabToFavoritesRequested, this,
+             &MainWindow::addCurrentTabToFavorites );
 
     // Establish the QuickFindWidget and mux ( to send requests from the
     // QFWidget to the right window )
@@ -958,7 +963,8 @@ void MainWindow::open()
 }
 
 void MainWindow::openRemoteFile( const QUrl& url, const QString& username,
-                                 const QString& password, bool isStreaming )
+                                 const QString& password, bool isStreaming,
+                                 const QString& tabName )
 {
     auto tempFile = new QTemporaryFile( tempDir_.filePath( url.fileName() ), this );
     if ( !tempFile->open() ) {
@@ -969,6 +975,11 @@ void MainWindow::openRemoteFile( const QUrl& url, const QString& username,
     }
 
     const QString fileName = tempFile->fileName();
+
+    // Set tab name if provided
+    if ( !tabName.isEmpty() ) {
+        TabNameMapping::getSynced().setTabName( fileName, tabName ).save();
+    }
 
     if ( isStreaming ) {
         // Live streaming mode - non-blocking
@@ -988,12 +999,22 @@ void MainWindow::openRemoteFile( const QUrl& url, const QString& username,
 
         // Handle streaming connection closing
         connect( downloader, &Downloader::finished, this,
-                 [ this, fileName, downloader, url ]( bool isOk ) {
+                 [ this, fileName, url ]( bool isOk ) {
+                     // Find downloader in activeStreams (safe lookup)
+                     if ( !activeStreams_.contains( fileName ) ) {
+                         return; // Already cleaned up
+                     }
+
+                     auto* downloaderPtr = activeStreams_[ fileName ].downloader;
+                     if ( !downloaderPtr ) {
+                         return; // Already deleted
+                     }
+
                      if ( !isOk ) {
                          QMessageBox::warning(
                              this, tr( "Klogg - Streaming connection" ),
                              tr( "Streaming connection to %1 closed with error: %2" )
-                                 .arg( url.toString(), downloader->lastError() ) );
+                                 .arg( url.toString(), downloaderPtr->lastError() ) );
                      }
                      else {
                          statusBar()->showMessage(
@@ -1001,9 +1022,9 @@ void MainWindow::openRemoteFile( const QUrl& url, const QString& username,
                              10000 );
                      }
 
-                     // Remove from active streams
+                     // Remove from active streams and cleanup
                      activeStreams_.remove( fileName );
-                     downloader->deleteLater();
+                     downloaderPtr->deleteLater();
                  } );
 
         // Store active stream info
@@ -1079,18 +1100,50 @@ void MainWindow::openFileFromFavorites( QAction* action )
         return;
     }
 
-    const auto filename = action->data().toString();
-    if ( QFileInfo{ filename }.isReadable() ) {
-        loadFile( filename );
+    // Try to get FavoriteItem from QVariant
+    auto variant = action->data();
+    if ( variant.canConvert<FavoriteItem>() ) {
+        auto item = variant.value<FavoriteItem>();
+
+        if ( item.type() == FavoriteItem::Type::LocalFile ) {
+            // Open local file
+            if ( QFileInfo{ item.filePath() }.isReadable() ) {
+                // Set tab name to alias if present
+                if ( !item.alias().isEmpty() ) {
+                    TabNameMapping::getSynced().setTabName( item.filePath(), item.alias() ).save();
+                }
+                loadFile( item.filePath() );
+            }
+            else {
+                handleMissingFavorite( item );
+            }
+        }
+        else {
+            // Open remote stream
+            QString password;
+            if ( !item.encryptedPassword().isEmpty() ) {
+                password = SimpleEncryption::decrypt( item.encryptedPassword() );
+            }
+
+            // Use alias as tab name for remote streams
+            openRemoteFile( item.url(), item.username(), password, item.isStreaming(), item.alias() );
+        }
     }
     else {
-        const auto userAction = QMessageBox::question(
-            this, tr( "klogg - remove from favorites" ),
-            tr( "Could not read file %1. Remove it from favorites?" ).arg( filename ),
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::No );
+        // Legacy format (plain QString path)
+        const auto filename = action->data().toString();
+        if ( QFileInfo{ filename }.isReadable() ) {
+            loadFile( filename );
+        }
+        else {
+            const auto userAction = QMessageBox::question(
+                this, tr( "klogg - remove from favorites" ),
+                tr( "Could not read file %1. Remove it from favorites?" ).arg( filename ),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No );
 
-        if ( userAction == QMessageBox::Yes ) {
-            removeFromFavorites( filename );
+            if ( userAction == QMessageBox::Yes ) {
+                removeFromFavorites( filename );
+            }
         }
     }
 }
@@ -1220,6 +1273,27 @@ void MainWindow::openUrl()
         const auto username = dialog.username();
         const auto password = dialog.password();
         const auto isStreaming = dialog.isLiveStreaming();
+        const auto saveToFavorites = dialog.saveToFavorites();
+        const auto favoriteName = dialog.favoriteName();
+
+        // Save to favorites if requested
+        if ( saveToFavorites && !favoriteName.isEmpty() ) {
+            QString encryptedPassword;
+            if ( !password.isEmpty() ) {
+                encryptedPassword = SimpleEncryption::encrypt( password );
+            }
+
+            FavoriteItem newFavorite( favoriteName, url, username, encryptedPassword, isStreaming,
+                                      QString() ); // No custom headers yet
+
+            auto& favoriteFiles = FavoriteFiles::get();
+            favoriteFiles.addItem( newFavorite );
+            favoriteFiles.save();
+
+            updateFavoritesMenu();
+
+            statusBar()->showMessage( tr( "Added '%1' to favorites" ).arg( favoriteName ), 5000 );
+        }
 
         openRemoteFile( url, username, password, isStreaming );
     }
@@ -1508,6 +1582,9 @@ void MainWindow::closeTab( int index, ActionInitiator initiator )
     if ( activeStreams_.contains( fileName ) ) {
         auto streamInfo = activeStreams_[ fileName ];
         if ( streamInfo.downloader ) {
+            // CRITICAL: Disconnect all signals BEFORE stopping and deleting
+            disconnect( streamInfo.downloader, nullptr, this, nullptr );
+
             streamInfo.downloader->stop();
             streamInfo.downloader->deleteLater();
         }
@@ -2059,6 +2136,7 @@ void MainWindow::updateFavoritesMenu()
     addToFavoritesAction->setData( true );
 
     const auto& favorites = FavoriteFiles::getSynced().favorites();
+    const auto& items = FavoriteFiles::getSynced().items();
     auto crawler = currentCrawlerWidget();
 
     addToFavoritesAction->setEnabled( crawler != nullptr );
@@ -2081,13 +2159,46 @@ void MainWindow::updateFavoritesMenu()
 
     favoritesMenu->addSeparator();
 
-    for ( const auto& file : favorites ) {
-        auto action = favoritesMenu->addAction( file.displayName() );
-
-        action->setActionGroup( favoritesGroup );
-        action->setToolTip( file.nativeFullPath() );
-        action->setData( file.fullPath() );
+    // Separate files and streams
+    std::vector<FavoriteItem> files, streams;
+    for ( const auto& item : items ) {
+        if ( item.type() == FavoriteItem::Type::LocalFile ) {
+            files.push_back( item );
+        }
+        else {
+            streams.push_back( item );
+        }
     }
+
+    // Add local files with document icon
+    for ( const auto& file : files ) {
+        auto action = favoritesMenu->addAction( file.displayName() );
+        action->setIcon( iconLoader_.load( "icons8-document" ) );
+        action->setActionGroup( favoritesGroup );
+        action->setToolTip( file.filePath() );
+        action->setData( QVariant::fromValue( file ) );
+    }
+
+    // Add separator between files and streams if both exist
+    if ( !files.empty() && !streams.empty() ) {
+        favoritesMenu->addSeparator();
+    }
+
+    // Add streams with satellite icon
+    for ( const auto& stream : streams ) {
+        auto action = favoritesMenu->addAction( stream.displayName() );
+        action->setIcon( iconLoader_.load( "icons8-satellite" ) );
+        action->setActionGroup( favoritesGroup );
+        action->setToolTip( stream.url().toString() );
+        action->setData( QVariant::fromValue( stream ) );
+    }
+
+    // TODO: Add "Manage Favorites..." dialog when implemented
+    // if ( !items.empty() ) {
+    //     favoritesMenu->addSeparator();
+    //     auto manageAction = favoritesMenu->addAction( tr( "Manage Favorites..." ) );
+    //     connect( manageAction, &QAction::triggered, this, &MainWindow::manageFavorites );
+    // }
 }
 
 void MainWindow::addToFavorites()
@@ -2112,28 +2223,49 @@ void MainWindow::addToFavorites()
 void MainWindow::removeFromFavorites()
 {
     const auto& favoriteFiles = FavoriteFiles::get();
-    const auto& favorites = favoriteFiles.favorites();
-    QStringList files;
-    std::transform( favorites.cbegin(), favorites.cend(), std::back_inserter( files ),
-                    []( const auto& f ) { return f.nativeFullPath(); } );
+    const auto& items = favoriteFiles.items();
+
+    if ( items.empty() ) {
+        QMessageBox::information( this, tr( "Remove from favorites" ),
+                                  tr( "No favorites to remove." ) );
+        return;
+    }
+
+    QStringList displayNames;
+    std::transform( items.cbegin(), items.cend(), std::back_inserter( displayNames ),
+                    []( const auto& item ) { return item.displayName(); } );
 
     auto currentIndex = 0;
 
     if ( const auto crawler = currentCrawlerWidget() ) {
         const auto currentPath = session_.getFilename( crawler );
-        const auto currentItem
-            = std::find_if( favorites.begin(), favorites.end(), FullPathComparator( currentPath ) );
-        if ( currentItem != favorites.end() ) {
-            currentIndex = static_cast<int>( std::distance( favorites.begin(), currentItem ) );
+        // Try to find matching item (by file path for local files)
+        for ( size_t i = 0; i < items.size(); ++i ) {
+            if ( items[i].type() == FavoriteItem::Type::LocalFile
+                 && items[i].filePath() == currentPath ) {
+                currentIndex = static_cast<int>( i );
+                break;
+            }
         }
     }
 
     bool ok = false;
-    const auto pathToRemove = QInputDialog::getItem( this, tr( "Remove from favorites" ),
-                                                     tr( "Select item to remove from favorites" ),
-                                                     files, currentIndex, false, &ok );
+    const auto itemToRemove = QInputDialog::getItem( this, tr( "Remove from favorites" ),
+                                                      tr( "Select item to remove from favorites" ),
+                                                      displayNames, currentIndex, false, &ok );
     if ( ok ) {
-        removeFromFavorites( pathToRemove );
+        // Find the selected item by display name
+        auto it = std::find_if( items.begin(), items.end(),
+                                [ &itemToRemove ]( const FavoriteItem& item ) {
+                                    return item.displayName() == itemToRemove;
+                                } );
+
+        if ( it != items.end() ) {
+            auto& favorites = FavoriteFiles::get();
+            favorites.removeItem( *it );
+            favorites.save();
+            updateFavoritesMenu();
+        }
     }
 }
 
@@ -2149,6 +2281,74 @@ void MainWindow::removeFromFavorites( const QString& pathToRemove )
     if ( selectedFile != favorites.end() ) {
         favoriteFiles.remove( selectedFile->fullPath() );
         favoriteFiles.save();
+        updateFavoritesMenu();
+    }
+}
+
+void MainWindow::manageFavorites()
+{
+    // TODO: Implement ManageFavoritesDialog
+    // For now, show a simple message
+    QMessageBox::information( this, tr( "Manage Favorites" ),
+                              tr( "Favorites management dialog is not yet implemented.\n"
+                                  "You can use 'Remove from Favorites' menu item for now." ) );
+}
+
+void MainWindow::addCurrentTabToFavorites( int tabIndex )
+{
+    auto* crawler = qobject_cast<CrawlerWidget*>( mainTabWidget_.widget( tabIndex ) );
+    if ( !crawler ) {
+        return;
+    }
+
+    const auto filename = session_.getFilename( crawler );
+    QFileInfo fileInfo( filename );
+
+    // Check if this is a local file or a remote stream
+    bool isLocalFile = fileInfo.exists() && fileInfo.isFile();
+
+    if ( isLocalFile ) {
+        // For local files, prompt for optional alias
+        bool ok = false;
+        QString alias = QInputDialog::getText(
+            this, tr( "Add to Favorites" ),
+            tr( "Enter an alias for this file (or leave empty to use filename):" ), QLineEdit::Normal,
+            fileInfo.fileName(), &ok );
+
+        if ( ok ) {
+            // Create FavoriteItem for local file
+            FavoriteItem newFavorite( filename, alias.trimmed() );
+
+            auto& favorites = FavoriteFiles::get();
+            favorites.addItem( newFavorite );
+            favorites.save();
+
+            updateFavoritesMenu();
+            statusBar()->showMessage(
+                tr( "Added '%1' to favorites" ).arg( newFavorite.displayName() ), 5000 );
+        }
+    }
+    else {
+        // For remote streams, we need to check if it's an active stream
+        // For now, we'll just show a message that this feature needs the OpenUrlDialog
+        QMessageBox::information(
+            this, tr( "Add to Favorites" ),
+            tr( "To add remote streams to favorites, please use the 'Save to Favorites' "
+                "option in the 'Open from URL' dialog when opening the stream." ) );
+    }
+}
+
+void MainWindow::handleMissingFavorite( const FavoriteItem& item )
+{
+    const auto userAction = QMessageBox::question(
+        this, tr( "klogg - remove from favorites" ),
+        tr( "Could not read %1. Remove it from favorites?" ).arg( item.displayName() ),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No );
+
+    if ( userAction == QMessageBox::Yes ) {
+        auto& favorites = FavoriteFiles::get();
+        favorites.removeItem( item );
+        favorites.save();
         updateFavoritesMenu();
     }
 }

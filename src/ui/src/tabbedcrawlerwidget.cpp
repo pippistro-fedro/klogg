@@ -192,6 +192,8 @@ void CrawlerTabBar::mouseReleaseEvent( QMouseEvent* mouseEvent )
 void TabbedCrawlerWidget::showContextMenu( int tab, QPoint globalPoint )
 {
     QMenu menu( this );
+    auto addToFavorites = menu.addAction( tr( "Add to Favorites..." ) );
+    menu.addSeparator();
     auto closeThis = menu.addAction( tr( "Close this" ) );
     auto closeOthers = menu.addAction( tr( "Close others" ) );
     auto closeLeft = menu.addAction( tr( "Close to the left" ) );
@@ -203,6 +205,9 @@ void TabbedCrawlerWidget::showContextMenu( int tab, QPoint globalPoint )
     menu.addSeparator();
     auto renameTab = menu.addAction( tr( "Rename tab" ) );
     auto resetTabName = menu.addAction( tr( "Reset tab name" ) );
+
+    connect( addToFavorites, &QAction::triggered, this,
+             [ this, tab ] { Q_EMIT addTabToFavoritesRequested( tab ); } );
 
     connect( closeThis, &QAction::triggered, [ tab, this ] { Q_EMIT tabCloseRequested( tab ); } );
 

@@ -66,6 +66,7 @@ class QActionGroup;
 class Session;
 class RecentFiles;
 class HighlightersMenu;
+class FavoriteItem;
 
 // Main window of the application, creates menus, toolbar and
 // the CrawlerWidget
@@ -133,6 +134,8 @@ class MainWindow : public QMainWindow {
     void encodingChanged( QAction* action );
     void addToFavorites();
     void removeFromFavorites();
+    void manageFavorites();
+    void addCurrentTabToFavorites( int tabIndex );
     void selectOpenedFile();
     void generateDump();
 
@@ -201,7 +204,8 @@ class MainWindow : public QMainWindow {
     bool loadFile( const QString& fileName, bool followFile = false );
     bool extractAndLoadFile( const QString& fileName );
     void openRemoteFile( const QUrl& url, const QString& username = QString(),
-                         const QString& password = QString(), bool isStreaming = false );
+                         const QString& password = QString(), bool isStreaming = false,
+                         const QString& tabName = QString() );
     void updateTitleBar( const QString& fileName );
     void addRecentFile( const QString& fileName );
     void updateRecentFileActions();
@@ -217,6 +221,7 @@ class MainWindow : public QMainWindow {
     void showInfoLabels( bool show );
     void logScreenInfo( QScreen* screen );
     void removeFromFavorites( const QString& pathToRemove );
+    void handleMissingFavorite( const FavoriteItem& item );
     void removeFromRecent( const QString& pathToRemove );
     void tryOpenClipboard( int tryTimes );
     void updateShortcuts();

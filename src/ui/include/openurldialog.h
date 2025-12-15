@@ -45,6 +45,12 @@ class OpenUrlDialog : public QDialog {
     // Check if live streaming mode is enabled
     bool isLiveStreaming() const;
 
+    // Check if should save to favorites
+    bool saveToFavorites() const;
+
+    // Get favorite name (only valid if saveToFavorites() is true)
+    QString favoriteName() const;
+
     // Set initial URL (e.g., from clipboard)
     void setUrl( const QString& url );
 
@@ -52,6 +58,7 @@ class OpenUrlDialog : public QDialog {
     void onUrlChanged( const QString& text );
     void onAuthCheckChanged( int state );
     void onStreamingCheckChanged( int state );
+    void onSaveToFavoritesChanged( int state );
     void updateOkButton();
 
   private:
@@ -63,6 +70,8 @@ class OpenUrlDialog : public QDialog {
     QLineEdit* passwordLineEdit_;
     QCheckBox* streamingCheckBox_;
     QLabel* streamingInfoLabel_;
+    QCheckBox* saveToFavoritesCheckBox_;
+    QLineEdit* favoriteNameLineEdit_;
     QPushButton* okButton_;
     QPushButton* cancelButton_;
 };

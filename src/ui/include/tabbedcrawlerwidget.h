@@ -41,7 +41,6 @@ class CrawlerTabBar : public QTabBar {
 
   protected:
     void mouseReleaseEvent( QMouseEvent* ) override;
-
 };
 
 class TabbedCrawlerWidget : public QTabWidget {
@@ -70,6 +69,9 @@ class TabbedCrawlerWidget : public QTabWidget {
     }
 
     void removeCrawler( int index );
+
+  Q_SIGNALS:
+    void addTabToFavoritesRequested( int tab );
 
   protected:
     void keyPressEvent( QKeyEvent* event ) override;
